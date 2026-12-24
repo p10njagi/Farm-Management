@@ -1,0 +1,6 @@
+{
+  "name": "Fieldledger",
+  "description": "Integrated Farm Management System for crop and field GIS mapping, livestock records, inventory and fleet tracking, financials, labor scheduling, traceability QR lots, and IoT monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

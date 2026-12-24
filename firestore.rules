@@ -1,0 +1,1306 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+    function isValidNum(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+    function isDateOrEmpty(val) {
+      return val is string && (val == '' || (val.size() <= 32 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+    function ownsFieldAfter(fieldId) {
+      return getAfter(/databases/$(database)/documents/fields/$(fieldId)).data.ownerId == request.auth.uid;
+    }
+    function ownsAnimalAfter(animalId) {
+      return getAfter(/databases/$(database)/documents/livestock/$(animalId)).data.ownerId == request.auth.uid;
+    }
+    function ownsInventoryAfter(itemId) {
+      return getAfter(/databases/$(database)/documents/inventoryItems/$(itemId)).data.ownerId == request.auth.uid;
+    }
+    function ownsWorkerAfter(workerId) {
+      return getAfter(/databases/$(database)/documents/workers/$(workerId)).data.ownerId == request.auth.uid;
+    }
+    function ownsRoleAfter(roleId) {
+      return getAfter(/databases/$(database)/documents/workspaceRoles/$(roleId)).data.ownerId == request.auth.uid;
+    }
+    function isValidModuleList(arr) {
+      return arr is list
+        && arr.size() <= 9
+        && arr.hasOnly(['overview', 'crops', 'livestock', 'inventory', 'financials', 'labor', 'compliance', 'agtech', 'settings']);
+    }
+
+    // ---- Entity Validation Blueprints (No existing() or diff() inside!) ----
+    function isValidUserProfile(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.displayName, 1, 100)
+        && isValidStr(d.farmName, 1, 120)
+        && isValidStr(d.region, 0, 100)
+        && d.areaUnit in ['acres', 'hectares']
+        && d.currency in ['USD', 'EUR', 'GBP', 'KES']
+        && d.sampleDataLoaded is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidUserContact(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.email, 0, 160)
+        && isValidStr(d.phone, 0, 40)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidField(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 80)
+        && isValidStr(d.code, 1, 24)
+        && isValidNum(d.acreage, 0.1, 100000)
+        && isValidStr(d.soilType, 0, 60)
+        && isValidStr(d.crop, 1, 80)
+        && isValidStr(d.variety, 0, 80)
+        && d.stage in ['fallow', 'planting', 'vegetative', 'flowering', 'maturing', 'harvested']
+        && isDateOrEmpty(d.plantingDate)
+        && isDateOrEmpty(d.expectedHarvest)
+        && isValidNum(d.ndvi, 0, 1)
+        && isValidNum(d.moisturePct, 0, 100)
+        && isValidStr(d.polygonPoints, 0, 320)
+        && isValidStr(d.irrigationType, 0, 40)
+        && isValidStr(d.notes, 0, 500)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidScoutingLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.fieldId)
+        && isValidStr(d.fieldName, 1, 80)
+        && isDateOrEmpty(d.date)
+        && isValidStr(d.issue, 1, 120)
+        && d.severity in ['low', 'moderate', 'high']
+        && isValidStr(d.treatment, 0, 160)
+        && isValidNum(d.efficacyPct, 0, 100)
+        && d.status in ['monitoring', 'treated', 'resolved']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidHarvestRecord(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.fieldId)
+        && isValidStr(d.fieldName, 1, 80)
+        && isValidStr(d.crop, 1, 80)
+        && isDateOrEmpty(d.date)
+        && isValidNum(d.weightKg, 0, 10000000)
+        && d.grade in ['Grade A', 'Grade B', 'Organic', 'Feed']
+        && isValidStr(d.storageLocation, 0, 80)
+        && isValidStr(d.lotCode, 1, 48)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCropActivity(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.fieldId)
+        && isValidStr(d.fieldName, 1, 80)
+        && isDateOrEmpty(d.date)
+        && d.activityType in ['tillage', 'planting', 'fertilization', 'irrigation', 'spraying', 'weeding', 'soil_amendment', 'harvest_prep', 'other']
+        && isValidStr(d.productName, 0, 100)
+        && isValidStr(d.applicationRate, 0, 48)
+        && isValidNum(d.areaCovered, 0, 100000)
+        && isValidNum(d.quantityUsed, 0, 1000000)
+        && isValidStr(d.unit, 0, 24)
+        && isValidNum(d.unitCost, 0, 1000000)
+        && isValidNum(d.totalCost, 0, 100000000)
+        && isValidStr(d.operator, 0, 80)
+        && isValidStr(d.machineryUsed, 0, 80)
+        && isValidNum(d.phiDays, 0, 365)
+        && isValidNum(d.reiHours, 0, 720)
+        && d.status in ['planned', 'in_progress', 'completed']
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSoilTest(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.fieldId)
+        && isValidStr(d.fieldName, 1, 80)
+        && isDateOrEmpty(d.sampleDate)
+        && isValidStr(d.labName, 0, 80)
+        && isValidNum(d.depthCm, 0, 200)
+        && isValidNum(d.ph, 0, 14)
+        && isValidNum(d.organicMatterPct, 0, 100)
+        && isValidNum(d.nitrogenPpm, 0, 10000)
+        && isValidNum(d.phosphorusPpm, 0, 10000)
+        && isValidNum(d.potassiumPpm, 0, 10000)
+        && isValidNum(d.cec, 0, 200)
+        && isValidNum(d.moisturePct, 0, 100)
+        && isValidNum(d.ecDsM, 0, 50)
+        && d.status in ['optimal', 'attention', 'deficient']
+        && isValidStr(d.recommendation, 0, 240)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLivestock(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.tagId, 1, 48)
+        && isValidStr(d.name, 1, 80)
+        && d.species in ['cattle', 'sheep', 'poultry', 'swine', 'goat']
+        && isValidStr(d.breed, 0, 80)
+        && isDateOrEmpty(d.birthDate)
+        && isValidNum(d.weightKg, 0, 5000)
+        && isValidStr(d.pedigree, 0, 120)
+        && isValidStr(d.location, 0, 80)
+        && d.status in ['healthy', 'monitoring', 'quarantine', 'dry', 'sold']
+        && isValidNum(d.headCount, 1, 100000)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidVetRecord(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.animalId)
+        && isValidStr(d.animalTag, 1, 48)
+        && d.recordType in ['vaccination', 'deworming', 'treatment', 'quarantine', 'checkup']
+        && isValidStr(d.treatment, 1, 140)
+        && isDateOrEmpty(d.date)
+        && isDateOrEmpty(d.nextDueDate)
+        && isValidStr(d.vetName, 0, 80)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBreedingLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.animalId)
+        && isValidStr(d.animalTag, 1, 48)
+        && d.eventType in ['heat', 'insemination', 'confirmed_pregnant', 'calving', 'farrowing']
+        && isDateOrEmpty(d.eventDate)
+        && isValidStr(d.sire, 0, 80)
+        && isDateOrEmpty(d.expectedDueDate)
+        && d.status in ['scheduled', 'monitoring', 'completed']
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProductionLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && d.category in ['milk', 'eggs', 'weight_gain', 'beef_meat', 'wool', 'manure', 'hides', 'offspring', 'other']
+        && isDateOrEmpty(d.date)
+        && isValidNum(d.quantity, 0, 1000000)
+        && isValidStr(d.unit, 1, 24)
+        && isValidStr(d.animalGroup, 1, 80)
+        && (!('animalId' in d) || d.animalId == '' || isValidId(d.animalId))
+        && (!('animalTag' in d) || isValidStr(d.animalTag, 0, 48))
+        && (!('cycleLabel' in d) || isValidStr(d.cycleLabel, 0, 80))
+        && (!('session' in d) || d.session in ['morning', 'midday', 'evening', 'full_day', 'periodic'])
+        && (!('unitPrice' in d) || isValidNum(d.unitPrice, 0, 1000000))
+        && (!('totalValue' in d) || isValidNum(d.totalValue, 0, 100000000))
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAnimalSale(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.animalId)
+        && isValidStr(d.animalTag, 1, 48)
+        && isValidStr(d.animalName, 1, 80)
+        && d.species in ['cattle', 'sheep', 'poultry', 'swine', 'goat']
+        && isDateOrEmpty(d.saleDate)
+        && d.saleType in ['live_weight', 'carcass_meat', 'breeding_stock', 'cull', 'offspring']
+        && isValidNum(d.headSold, 1, 100000)
+        && isValidNum(d.liveWeightKg, 0, 1000000)
+        && isValidNum(d.carcassWeightKg, 0, 1000000)
+        && isValidNum(d.dressingPct, 0, 100)
+        && isValidNum(d.pricePerKg, 0, 1000000)
+        && isValidNum(d.totalAmount, 0.01, 100000000)
+        && isValidStr(d.buyer, 0, 100)
+        && d.paymentStatus in ['paid', 'pending', 'overdue']
+        && d.postedToLedger is bool
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDailyAnimalLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.animalId)
+        && isValidStr(d.animalTag, 1, 48)
+        && isDateOrEmpty(d.date)
+        && d.operationType in ['ration_feeding', 'milking', 'water_intake', 'weight_bcs', 'grazing_rotation', 'cleaning_bedding', 'health_check', 'supplement']
+        && d.session in ['morning', 'midday', 'evening', 'full_day']
+        && isValidStr(d.itemName, 1, 100)
+        && isValidNum(d.quantity, 0, 100000)
+        && isValidStr(d.unit, 1, 24)
+        && isValidNum(d.unitCost, 0, 10000)
+        && isValidStr(d.operator, 0, 80)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 100)
+        && d.category in ['seed', 'fertilizer', 'pesticide', 'feed', 'fuel']
+        && isValidNum(d.quantity, 0, 10000000)
+        && isValidStr(d.unit, 1, 24)
+        && isValidNum(d.reorderPoint, 0, 10000000)
+        && isValidNum(d.unitCost, 0, 1000000)
+        && isValidStr(d.supplier, 0, 100)
+        && isDateOrEmpty(d.expirationDate)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInventoryMovement(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.inventoryItemId)
+        && isValidStr(d.itemName, 1, 100)
+        && isValidStr(d.unit, 1, 24)
+        && d.movementType in ['deduction', 'restock', 'reversal', 'adjustment']
+        && isValidNum(d.deltaQty, -1000000, 1000000)
+        && isValidNum(d.balanceAfter, 0, 10000000)
+        && isValidNum(d.unitCost, 0, 1000000)
+        && isValidNum(d.totalCost, 0, 100000000)
+        && d.sourceModule in ['livestock', 'crops', 'machinery', 'inventory']
+        && isValidStr(d.sourceId, 0, 128)
+        && isValidStr(d.sourceLabel, 0, 140)
+        && isDateOrEmpty(d.date)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMachinery(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 100)
+        && d.type in ['tractor', 'harvester', 'sprayer', 'planter', 'utility']
+        && isValidStr(d.model, 0, 100)
+        && d.status in ['operational', 'maintenance', 'parked']
+        && isValidNum(d.operatingHours, 0, 200000)
+        && isValidNum(d.fuelLitersPerHr, 0, 500)
+        && isDateOrEmpty(d.lastServiceDate)
+        && isValidNum(d.nextServiceHours, 0, 200000)
+        && isValidNum(d.purchaseValue, 0, 10000000)
+        && isValidNum(d.currentValue, 0, 10000000)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidStorageUnit(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 80)
+        && d.type in ['silo', 'cold_storage', 'warehouse']
+        && isValidNum(d.capacity, 0.1, 10000000)
+        && isValidNum(d.currentLevel, 0, 10000000)
+        && isValidStr(d.unit, 1, 24)
+        && isValidNum(d.temperatureC, -40, 80)
+        && isValidNum(d.targetTempC, -40, 80)
+        && isValidStr(d.contents, 0, 100)
+        && isDateOrEmpty(d.expiryDate)
+        && d.status in ['nominal', 'warning', 'alert']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && d.type in ['income', 'expense']
+        && isValidStr(d.category, 1, 60)
+        && isValidStr(d.description, 1, 160)
+        && isValidNum(d.amount, 0.01, 100000000)
+        && isDateOrEmpty(d.date)
+        && isValidStr(d.counterparty, 0, 100)
+        && d.status in ['pending', 'paid', 'overdue']
+        && d.linkedModule in ['crops', 'livestock', 'inventory', 'machinery', 'labor', 'general']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBudgetItem(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.period, 4, 16)
+        && d.module in ['crops', 'livestock', 'inventory', 'machinery', 'labor', 'general']
+        && isValidStr(d.category, 1, 60)
+        && d.budgetType in ['income', 'expense']
+        && isValidNum(d.plannedAmount, 0.01, 100000000)
+        && isValidStr(d.notes, 0, 240)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTask(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.title, 1, 140)
+        && d.module in ['crops', 'livestock', 'inventory', 'machinery', 'compliance']
+        && isValidStr(d.targetRef, 0, 80)
+        && isValidStr(d.assignee, 1, 80)
+        && d.priority in ['low', 'medium', 'high']
+        && isDateOrEmpty(d.dueDate)
+        && d.status in ['planned', 'in_progress', 'completed']
+        && isValidNum(d.estimatedHours, 0, 1000)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLaborLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.workerName, 1, 80)
+        && isValidStr(d.role, 0, 60)
+        && isDateOrEmpty(d.date)
+        && isValidNum(d.hoursWorked, 0, 240)
+        && isValidNum(d.hourlyRate, 0, 1000)
+        && isValidNum(d.pieceCount, 0, 1000000)
+        && isValidNum(d.pieceRate, 0, 1000)
+        && isValidStr(d.unitLabel, 0, 24)
+        && isValidNum(d.totalPay, 0, 1000000)
+        && isValidStr(d.taskTitle, 0, 120)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkerProfile(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.employeeCode, 1, 24)
+        && isValidStr(d.fullName, 1, 80)
+        && isValidStr(d.role, 1, 60)
+        && d.department in ['crops', 'livestock', 'inventory', 'machinery', 'compliance', 'admin']
+        && d.employmentType in ['full_time', 'part_time', 'seasonal', 'contractor']
+        && d.status in ['active', 'on_leave', 'inactive']
+        && isDateOrEmpty(d.hireDate)
+        && d.payFrequency in ['weekly', 'biweekly', 'monthly']
+        && isValidNum(d.hourlyRate, 0, 5000)
+        && isValidNum(d.baseSalary, 0, 1000000)
+        && isValidNum(d.pieceRateDefault, 0, 5000)
+        && isValidNum(d.overtimeMultiplier, 1, 4)
+        && isValidNum(d.annualLeaveEntitlement, 0, 120)
+        && isValidNum(d.sickLeaveEntitlement, 0, 120)
+        && d.paymentMethod in ['bank_transfer', 'mobile_money', 'cash', 'check']
+        && isValidStr(d.paymentAccountRef, 0, 60)
+        && isValidStr(d.phone, 0, 40)
+        && isValidStr(d.emergencyContact, 0, 100)
+        && isValidStr(d.certifications, 0, 180)
+        && isValidStr(d.notes, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLeaveRequest(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidId(d.workerId)
+        && isValidStr(d.workerName, 1, 80)
+        && d.leaveType in ['annual', 'sick', 'maternity_paternity', 'compassionate', 'unpaid', 'public_holiday']
+        && isDateOrEmpty(d.startDate)
+        && isDateOrEmpty(d.endDate)
+        && isValidNum(d.daysCount, 0.5, 365)
+        && d.paidLeave is bool
+        && isValidStr(d.reason, 0, 240)
+        && d.status in ['pending', 'approved', 'rejected', 'cancelled']
+        && isValidStr(d.approvedBy, 0, 80)
+        && isValidStr(d.notes, 0, 240)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPayrollRun(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.runCode, 1, 32)
+        && isDateOrEmpty(d.periodStart)
+        && isDateOrEmpty(d.periodEnd)
+        && isDateOrEmpty(d.payDate)
+        && isValidId(d.workerId)
+        && isValidStr(d.workerName, 1, 80)
+        && d.department in ['crops', 'livestock', 'inventory', 'machinery', 'compliance', 'admin']
+        && isValidNum(d.regularHours, 0, 1000)
+        && isValidNum(d.overtimeHours, 0, 500)
+        && isValidNum(d.pieceUnits, 0, 1000000)
+        && isValidNum(d.basePay, 0, 10000000)
+        && isValidNum(d.hourlyPay, 0, 10000000)
+        && isValidNum(d.overtimePay, 0, 10000000)
+        && isValidNum(d.piecePay, 0, 10000000)
+        && isValidNum(d.paidLeavePay, 0, 10000000)
+        && isValidNum(d.bonus, 0, 10000000)
+        && isValidNum(d.grossPay, 0, 20000000)
+        && isValidNum(d.taxDeduction, 0, 10000000)
+        && isValidNum(d.socialSecurityDeduction, 0, 10000000)
+        && isValidNum(d.advanceDeduction, 0, 10000000)
+        && isValidNum(d.otherDeduction, 0, 10000000)
+        && isValidNum(d.netPay, 0, 20000000)
+        && d.paymentMethod in ['bank_transfer', 'mobile_money', 'cash', 'check']
+        && isValidStr(d.paymentRef, 0, 80)
+        && d.status in ['draft', 'approved', 'paid']
+        && d.postedToLedger is bool
+        && isValidStr(d.notes, 0, 240)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTraceabilityLot(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.lotCode, 1, 48)
+        && isValidStr(d.crop, 1, 80)
+        && isValidStr(d.fieldName, 1, 80)
+        && isDateOrEmpty(d.harvestDate)
+        && isValidNum(d.weightKg, 0, 10000000)
+        && d.grade in ['Grade A', 'Grade B', 'Organic', 'Fair Trade']
+        && isValidStr(d.treatmentSummary, 0, 240)
+        && isValidStr(d.buyer, 0, 100)
+        && d.status in ['packed', 'verified', 'shipped']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidComplianceLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && d.standard in ['GlobalG.A.P.', 'Organic', 'Fair Trade', 'ESG Water']
+        && isValidStr(d.requirement, 1, 160)
+        && isValidStr(d.category, 0, 60)
+        && isDateOrEmpty(d.dueDate)
+        && isValidStr(d.auditor, 0, 80)
+        && d.status in ['pending', 'in_review', 'certified']
+        && isValidStr(d.evidenceNote, 0, 300)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSensor(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 80)
+        && d.type in ['soil_moisture', 'weather', 'silo_level', 'cold_temp', 'telematics']
+        && isValidStr(d.location, 0, 80)
+        && isValidStr(d.metricLabel, 0, 40)
+        && isValidNum(d.value, -100, 1000000)
+        && isValidStr(d.unit, 0, 24)
+        && isValidNum(d.thresholdLow, -100, 1000000)
+        && isValidNum(d.thresholdHigh, -100, 1000000)
+        && isValidNum(d.batteryPct, 0, 100)
+        && isValidStr(d.lastReadingAt, 0, 32)
+        && d.status in ['nominal', 'warning', 'alert']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceRole(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.name, 1, 60)
+        && isValidStr(d.code, 1, 32)
+        && d.code.matches('^[a-z0-9_\\-]+$')
+        && isValidStr(d.description, 0, 200)
+        && d.isSystem is bool
+        && isValidModuleList(d.allowedPages)
+        && isValidModuleList(d.createPages)
+        && isValidModuleList(d.editPages)
+        && isValidModuleList(d.deletePages)
+        && d.canApprove is bool
+        && d.canExport is bool
+        && d.canManageUsers is bool
+        && d.canViewAudit is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.memberUid, 0, 128)
+        && isValidStr(d.displayName, 1, 100)
+        && isValidStr(d.email, 3, 160)
+        && isValidId(d.roleId)
+        && isValidStr(d.roleName, 1, 60)
+        && d.department in ['all', 'crops', 'livestock', 'inventory', 'machinery', 'compliance', 'admin']
+        && d.status in ['active', 'invited', 'suspended']
+        && isValidStr(d.notes, 0, 240)
+        && isValidStr(d.lastActiveAt, 0, 32)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return isValidId(d.ownerId)
+        && d.ownerId == request.auth.uid
+        && isValidStr(d.actorUid, 1, 128)
+        && d.actorUid == request.auth.uid
+        && isValidStr(d.actorName, 1, 100)
+        && isValidStr(d.actorEmail, 0, 160)
+        && isValidStr(d.actorRole, 1, 60)
+        && d.action in ['create', 'update', 'delete', 'approve', 'reject', 'post_ledger', 'stock_sync', 'role_change', 'member_change', 'settings_update', 'seed_data', 'export', 'sign_in', 'access_denied']
+        && d.module in ['overview', 'crops', 'livestock', 'inventory', 'financials', 'labor', 'compliance', 'agtech', 'settings', 'auth']
+        && isValidStr(d.entityType, 1, 60)
+        && isValidStr(d.entityId, 0, 128)
+        && isValidStr(d.summary, 1, 240)
+        && d.severity in ['info', 'warning', 'critical']
+        && isDateOrEmpty(d.date)
+        && isValidStr(d.time, 0, 32)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    // ---- Users (PII Split Collection) ----
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['ownerId', 'displayName', 'farmName', 'region', 'areaUnit', 'currency', 'sampleDataLoaded', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'displayName', 'farmName', 'region', 'areaUnit', 'currency', 'sampleDataLoaded', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'farmName', 'region', 'areaUnit', 'currency', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['sampleDataLoaded', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'contact';
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'contact'
+          && incoming().keys().hasAll(['ownerId', 'email', 'phone', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'email', 'phone', 'createdAt', 'updatedAt'])
+          && isValidUserContact(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'contact'
+          && isValidUserContact(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // ---- 1. Crop & Field Management ----
+    match /fields/{fieldId} {
+      allow get: if isSignedIn() && isValidId(fieldId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(fieldId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'code', 'acreage', 'soilType', 'crop', 'variety', 'stage', 'plantingDate', 'expectedHarvest', 'ndvi', 'moisturePct', 'polygonPoints', 'irrigationType', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'code', 'acreage', 'soilType', 'crop', 'variety', 'stage', 'plantingDate', 'expectedHarvest', 'ndvi', 'moisturePct', 'polygonPoints', 'irrigationType', 'notes', 'createdAt', 'updatedAt'])
+        && isValidField(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(fieldId)
+        && isValidField(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'acreage', 'soilType', 'crop', 'variety', 'stage', 'plantingDate', 'expectedHarvest', 'irrigationType', 'notes', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['ndvi', 'moisturePct', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(fieldId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /scoutingLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'fieldId', 'fieldName', 'date', 'issue', 'severity', 'treatment', 'efficacyPct', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'fieldId', 'fieldName', 'date', 'issue', 'severity', 'treatment', 'efficacyPct', 'status', 'createdAt', 'updatedAt'])
+        && isValidScoutingLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFieldAfter(incoming().fieldId);
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidScoutingLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'resolved'
+        && incoming().ownerId == existing().ownerId
+        && incoming().fieldId == existing().fieldId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['severity', 'treatment', 'efficacyPct', 'status', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /harvestRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().keys().hasAll(['ownerId', 'fieldId', 'fieldName', 'crop', 'date', 'weightKg', 'grade', 'storageLocation', 'lotCode', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'fieldId', 'fieldName', 'crop', 'date', 'weightKg', 'grade', 'storageLocation', 'lotCode', 'createdAt', 'updatedAt'])
+        && isValidHarvestRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFieldAfter(incoming().fieldId);
+      allow update: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidHarvestRecord(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().fieldId == existing().fieldId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['weightKg', 'grade', 'storageLocation', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /cropActivities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(activityId)
+        && incoming().keys().hasAll(['ownerId', 'fieldId', 'fieldName', 'date', 'activityType', 'productName', 'applicationRate', 'areaCovered', 'quantityUsed', 'unit', 'unitCost', 'totalCost', 'operator', 'machineryUsed', 'phiDays', 'reiHours', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'fieldId', 'fieldName', 'date', 'activityType', 'productName', 'applicationRate', 'areaCovered', 'quantityUsed', 'unit', 'unitCost', 'totalCost', 'operator', 'machineryUsed', 'phiDays', 'reiHours', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && isValidCropActivity(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFieldAfter(incoming().fieldId);
+      allow update: if isVerifiedUser()
+        && isValidId(activityId)
+        && isValidCropActivity(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().fieldId == existing().fieldId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'activityType', 'productName', 'applicationRate', 'areaCovered', 'quantityUsed', 'unit', 'unitCost', 'totalCost', 'operator', 'machineryUsed', 'phiDays', 'reiHours', 'status', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(activityId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /soilTests/{testId} {
+      allow get: if isSignedIn() && isValidId(testId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(testId)
+        && incoming().keys().hasAll(['ownerId', 'fieldId', 'fieldName', 'sampleDate', 'labName', 'depthCm', 'ph', 'organicMatterPct', 'nitrogenPpm', 'phosphorusPpm', 'potassiumPpm', 'cec', 'moisturePct', 'ecDsM', 'status', 'recommendation', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'fieldId', 'fieldName', 'sampleDate', 'labName', 'depthCm', 'ph', 'organicMatterPct', 'nitrogenPpm', 'phosphorusPpm', 'potassiumPpm', 'cec', 'moisturePct', 'ecDsM', 'status', 'recommendation', 'notes', 'createdAt', 'updatedAt'])
+        && isValidSoilTest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsFieldAfter(incoming().fieldId);
+      allow update: if isVerifiedUser()
+        && isValidId(testId)
+        && isValidSoilTest(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().fieldId == existing().fieldId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sampleDate', 'labName', 'depthCm', 'ph', 'organicMatterPct', 'nitrogenPpm', 'phosphorusPpm', 'potassiumPpm', 'cec', 'moisturePct', 'ecDsM', 'status', 'recommendation', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(testId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 2. Livestock Management ----
+    match /livestock/{animalId} {
+      allow get: if isSignedIn() && isValidId(animalId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(animalId)
+        && incoming().keys().hasAll(['ownerId', 'tagId', 'name', 'species', 'breed', 'birthDate', 'weightKg', 'pedigree', 'location', 'status', 'headCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'tagId', 'name', 'species', 'breed', 'birthDate', 'weightKg', 'pedigree', 'location', 'status', 'headCount', 'createdAt', 'updatedAt'])
+        && isValidLivestock(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(animalId)
+        && isValidLivestock(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'breed', 'weightKg', 'pedigree', 'location', 'headCount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(animalId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /vetRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().keys().hasAll(['ownerId', 'animalId', 'animalTag', 'recordType', 'treatment', 'date', 'nextDueDate', 'vetName', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'animalId', 'animalTag', 'recordType', 'treatment', 'date', 'nextDueDate', 'vetName', 'notes', 'createdAt', 'updatedAt'])
+        && isValidVetRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsAnimalAfter(incoming().animalId);
+      allow update: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidVetRecord(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().animalId == existing().animalId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'vetName', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /breedingLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'animalId', 'animalTag', 'eventType', 'eventDate', 'sire', 'expectedDueDate', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'animalId', 'animalTag', 'eventType', 'eventDate', 'sire', 'expectedDueDate', 'status', 'notes', 'createdAt', 'updatedAt'])
+        && isValidBreedingLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsAnimalAfter(incoming().animalId);
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidBreedingLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && incoming().ownerId == existing().ownerId
+        && incoming().animalId == existing().animalId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expectedDueDate', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /productionLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'category', 'date', 'quantity', 'unit', 'animalGroup', 'animalId', 'animalTag', 'cycleLabel', 'session', 'unitPrice', 'totalValue', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'category', 'date', 'quantity', 'unit', 'animalGroup', 'animalId', 'animalTag', 'cycleLabel', 'session', 'unitPrice', 'totalValue', 'notes', 'createdAt', 'updatedAt'])
+        && isValidProductionLog(incoming())
+        && (incoming().animalId == '' || ownsAnimalAfter(incoming().animalId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidProductionLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'unitPrice', 'totalValue', 'cycleLabel', 'session', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /animalSales/{saleId} {
+      allow get: if isSignedIn() && isValidId(saleId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(saleId)
+        && incoming().keys().hasAll(['ownerId', 'animalId', 'animalTag', 'animalName', 'species', 'saleDate', 'saleType', 'headSold', 'liveWeightKg', 'carcassWeightKg', 'dressingPct', 'pricePerKg', 'totalAmount', 'buyer', 'paymentStatus', 'postedToLedger', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'animalId', 'animalTag', 'animalName', 'species', 'saleDate', 'saleType', 'headSold', 'liveWeightKg', 'carcassWeightKg', 'dressingPct', 'pricePerKg', 'totalAmount', 'buyer', 'paymentStatus', 'postedToLedger', 'notes', 'createdAt', 'updatedAt'])
+        && isValidAnimalSale(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsAnimalAfter(incoming().animalId);
+      allow update: if isVerifiedUser()
+        && isValidId(saleId)
+        && isValidAnimalSale(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().animalId == existing().animalId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().postedToLedger == false && incoming().diff(existing()).affectedKeys().hasOnly(['saleDate', 'saleType', 'headSold', 'liveWeightKg', 'carcassWeightKg', 'dressingPct', 'pricePerKg', 'totalAmount', 'buyer', 'paymentStatus', 'postedToLedger', 'notes', 'updatedAt']))
+          || (existing().postedToLedger == true && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'notes', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(saleId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /dailyAnimalLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'animalId', 'animalTag', 'date', 'operationType', 'session', 'itemName', 'quantity', 'unit', 'unitCost', 'operator', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'animalId', 'animalTag', 'date', 'operationType', 'session', 'itemName', 'quantity', 'unit', 'unitCost', 'operator', 'notes', 'createdAt', 'updatedAt'])
+        && isValidDailyAnimalLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsAnimalAfter(incoming().animalId);
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidDailyAnimalLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().animalId == existing().animalId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'operationType', 'session', 'itemName', 'quantity', 'unit', 'unitCost', 'operator', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 3. Resource & Inventory Management ----
+    match /inventoryItems/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'category', 'quantity', 'unit', 'reorderPoint', 'unitCost', 'supplier', 'expirationDate', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'category', 'quantity', 'unit', 'reorderPoint', 'unitCost', 'supplier', 'expirationDate', 'createdAt', 'updatedAt'])
+        && isValidInventoryItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidInventoryItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'quantity', 'unit', 'reorderPoint', 'unitCost', 'supplier', 'expirationDate', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /inventoryMovements/{movementId} {
+      allow get: if isSignedIn() && isValidId(movementId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(movementId)
+        && incoming().keys().hasAll(['ownerId', 'inventoryItemId', 'itemName', 'unit', 'movementType', 'deltaQty', 'balanceAfter', 'unitCost', 'totalCost', 'sourceModule', 'sourceId', 'sourceLabel', 'date', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'inventoryItemId', 'itemName', 'unit', 'movementType', 'deltaQty', 'balanceAfter', 'unitCost', 'totalCost', 'sourceModule', 'sourceId', 'sourceLabel', 'date', 'notes', 'createdAt', 'updatedAt'])
+        && isValidInventoryMovement(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsInventoryAfter(incoming().inventoryItemId);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(movementId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /machinery/{machineId} {
+      allow get: if isSignedIn() && isValidId(machineId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(machineId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'type', 'model', 'status', 'operatingHours', 'fuelLitersPerHr', 'lastServiceDate', 'nextServiceHours', 'purchaseValue', 'currentValue', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'type', 'model', 'status', 'operatingHours', 'fuelLitersPerHr', 'lastServiceDate', 'nextServiceHours', 'purchaseValue', 'currentValue', 'createdAt', 'updatedAt'])
+        && isValidMachinery(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(machineId)
+        && isValidMachinery(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['operatingHours', 'status', 'lastServiceDate', 'nextServiceHours', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'model', 'fuelLitersPerHr', 'currentValue', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(machineId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /storageUnits/{unitId} {
+      allow get: if isSignedIn() && isValidId(unitId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(unitId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'type', 'capacity', 'currentLevel', 'unit', 'temperatureC', 'targetTempC', 'contents', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'type', 'capacity', 'currentLevel', 'unit', 'temperatureC', 'targetTempC', 'contents', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
+        && isValidStorageUnit(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(unitId)
+        && isValidStorageUnit(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['currentLevel', 'temperatureC', 'contents', 'expiryDate', 'status', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(unitId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 4. Financials ----
+    match /transactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(txId)
+        && incoming().keys().hasAll(['ownerId', 'type', 'category', 'description', 'amount', 'date', 'counterparty', 'status', 'linkedModule', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'type', 'category', 'description', 'amount', 'date', 'counterparty', 'status', 'linkedModule', 'createdAt', 'updatedAt'])
+        && isValidTransaction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(txId)
+        && isValidTransaction(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'paid'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(txId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /budgets/{budgetId} {
+      allow get: if isSignedIn() && isValidId(budgetId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(budgetId)
+        && incoming().keys().hasAll(['ownerId', 'period', 'module', 'category', 'budgetType', 'plannedAmount', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'period', 'module', 'category', 'budgetType', 'plannedAmount', 'notes', 'createdAt', 'updatedAt'])
+        && isValidBudgetItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(budgetId)
+        && isValidBudgetItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().budgetType == existing().budgetType
+        && incoming().module == existing().module
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['period', 'category', 'plannedAmount', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(budgetId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 5. Labor & Task Scheduling ----
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(taskId)
+        && incoming().keys().hasAll(['ownerId', 'title', 'module', 'targetRef', 'assignee', 'priority', 'dueDate', 'status', 'estimatedHours', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'module', 'targetRef', 'assignee', 'priority', 'dueDate', 'status', 'estimatedHours', 'notes', 'createdAt', 'updatedAt'])
+        && isValidTask(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'completed'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'assignee', 'priority', 'dueDate', 'estimatedHours', 'notes', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(taskId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /laborLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'workerName', 'role', 'date', 'hoursWorked', 'hourlyRate', 'pieceCount', 'pieceRate', 'unitLabel', 'totalPay', 'taskTitle', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workerName', 'role', 'date', 'hoursWorked', 'hourlyRate', 'pieceCount', 'pieceRate', 'unitLabel', 'totalPay', 'taskTitle', 'createdAt', 'updatedAt'])
+        && isValidLaborLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidLaborLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['hoursWorked', 'hourlyRate', 'pieceCount', 'pieceRate', 'totalPay', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /workers/{workerId} {
+      allow get: if isSignedIn() && isValidId(workerId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(workerId)
+        && incoming().keys().hasAll(['ownerId', 'employeeCode', 'fullName', 'role', 'department', 'employmentType', 'status', 'hireDate', 'payFrequency', 'hourlyRate', 'baseSalary', 'pieceRateDefault', 'overtimeMultiplier', 'annualLeaveEntitlement', 'sickLeaveEntitlement', 'paymentMethod', 'paymentAccountRef', 'phone', 'emergencyContact', 'certifications', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'employeeCode', 'fullName', 'role', 'department', 'employmentType', 'status', 'hireDate', 'payFrequency', 'hourlyRate', 'baseSalary', 'pieceRateDefault', 'overtimeMultiplier', 'annualLeaveEntitlement', 'sickLeaveEntitlement', 'paymentMethod', 'paymentAccountRef', 'phone', 'emergencyContact', 'certifications', 'notes', 'createdAt', 'updatedAt'])
+        && isValidWorkerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(workerId)
+        && isValidWorkerProfile(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['employeeCode', 'fullName', 'role', 'department', 'employmentType', 'status', 'hireDate', 'payFrequency', 'hourlyRate', 'baseSalary', 'pieceRateDefault', 'overtimeMultiplier', 'annualLeaveEntitlement', 'sickLeaveEntitlement', 'paymentMethod', 'paymentAccountRef', 'phone', 'emergencyContact', 'certifications', 'notes', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(workerId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /leaveRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().keys().hasAll(['ownerId', 'workerId', 'workerName', 'leaveType', 'startDate', 'endDate', 'daysCount', 'paidLeave', 'reason', 'status', 'approvedBy', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workerId', 'workerName', 'leaveType', 'startDate', 'endDate', 'daysCount', 'paidLeave', 'reason', 'status', 'approvedBy', 'notes', 'createdAt', 'updatedAt'])
+        && isValidLeaveRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsWorkerAfter(incoming().workerId);
+      allow update: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidLeaveRequest(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status in ['pending', 'approved']
+        && incoming().ownerId == existing().ownerId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'notes', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(requestId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /payrollRuns/{runId} {
+      allow get: if isSignedIn() && isValidId(runId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && incoming().keys().hasAll(['ownerId', 'runCode', 'periodStart', 'periodEnd', 'payDate', 'workerId', 'workerName', 'department', 'regularHours', 'overtimeHours', 'pieceUnits', 'basePay', 'hourlyPay', 'overtimePay', 'piecePay', 'paidLeavePay', 'bonus', 'grossPay', 'taxDeduction', 'socialSecurityDeduction', 'advanceDeduction', 'otherDeduction', 'netPay', 'paymentMethod', 'paymentRef', 'status', 'postedToLedger', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'runCode', 'periodStart', 'periodEnd', 'payDate', 'workerId', 'workerName', 'department', 'regularHours', 'overtimeHours', 'pieceUnits', 'basePay', 'hourlyPay', 'overtimePay', 'piecePay', 'paidLeavePay', 'bonus', 'grossPay', 'taxDeduction', 'socialSecurityDeduction', 'advanceDeduction', 'otherDeduction', 'netPay', 'paymentMethod', 'paymentRef', 'status', 'postedToLedger', 'notes', 'createdAt', 'updatedAt'])
+        && isValidPayrollRun(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsWorkerAfter(incoming().workerId);
+      allow update: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidPayrollRun(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().workerId == existing().workerId
+        && incoming().runCode == existing().runCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status == 'draft' && incoming().diff(existing()).affectedKeys().hasOnly(['periodStart', 'periodEnd', 'payDate', 'regularHours', 'overtimeHours', 'pieceUnits', 'basePay', 'hourlyPay', 'overtimePay', 'piecePay', 'paidLeavePay', 'bonus', 'grossPay', 'taxDeduction', 'socialSecurityDeduction', 'advanceDeduction', 'otherDeduction', 'netPay', 'paymentMethod', 'paymentRef', 'status', 'postedToLedger', 'notes', 'updatedAt']))
+          || (existing().status != 'paid' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentRef', 'postedToLedger', 'notes', 'updatedAt']))
+          || (existing().postedToLedger == false && incoming().postedToLedger == true && incoming().diff(existing()).affectedKeys().hasOnly(['postedToLedger', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(runId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 6. Traceability & Compliance ----
+    match /traceabilityLots/{lotId} {
+      allow get: if isSignedIn() && isValidId(lotId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(lotId)
+        && incoming().keys().hasAll(['ownerId', 'lotCode', 'crop', 'fieldName', 'harvestDate', 'weightKg', 'grade', 'treatmentSummary', 'buyer', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'lotCode', 'crop', 'fieldName', 'harvestDate', 'weightKg', 'grade', 'treatmentSummary', 'buyer', 'status', 'createdAt', 'updatedAt'])
+        && isValidTraceabilityLot(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(lotId)
+        && isValidTraceabilityLot(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'shipped'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['buyer', 'treatmentSummary', 'grade', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(lotId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /complianceLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'standard', 'requirement', 'category', 'dueDate', 'auditor', 'status', 'evidenceNote', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'standard', 'requirement', 'category', 'dueDate', 'auditor', 'status', 'evidenceNote', 'createdAt', 'updatedAt'])
+        && isValidComplianceLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidComplianceLog(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'certified'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['auditor', 'dueDate', 'evidenceNote', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 7. Smart Agriculture IoT Sensors ----
+    match /sensors/{sensorId} {
+      allow get: if isSignedIn() && isValidId(sensorId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(sensorId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'type', 'location', 'metricLabel', 'value', 'unit', 'thresholdLow', 'thresholdHigh', 'batteryPct', 'lastReadingAt', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'type', 'location', 'metricLabel', 'value', 'unit', 'thresholdLow', 'thresholdHigh', 'batteryPct', 'lastReadingAt', 'status', 'createdAt', 'updatedAt'])
+        && isValidSensor(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(sensorId)
+        && isValidSensor(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'batteryPct', 'lastReadingAt', 'status', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(sensorId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ---- 8. Settings: RBAC Roles, Workspace Members & Immutable Audit Logs ----
+    match /workspaceRoles/{roleId} {
+      allow get: if isSignedIn() && isValidId(roleId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(roleId)
+        && incoming().keys().hasAll(['ownerId', 'name', 'code', 'description', 'isSystem', 'allowedPages', 'createPages', 'editPages', 'deletePages', 'canApprove', 'canExport', 'canManageUsers', 'canViewAudit', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'code', 'description', 'isSystem', 'allowedPages', 'createPages', 'editPages', 'deletePages', 'canApprove', 'canExport', 'canManageUsers', 'canViewAudit', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceRole(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(roleId)
+        && isValidWorkspaceRole(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().code != 'owner'
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().isSystem == existing().isSystem
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'allowedPages', 'createPages', 'editPages', 'deletePages', 'canApprove', 'canExport', 'canManageUsers', 'canViewAudit', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(roleId)
+        && existing().ownerId == request.auth.uid
+        && existing().isSystem == false;
+    }
+
+    match /workspaceMembers/{memberId} {
+      allow get: if isSignedIn() && isValidId(memberId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(memberId)
+        && incoming().keys().hasAll(['ownerId', 'memberUid', 'displayName', 'email', 'roleId', 'roleName', 'department', 'status', 'notes', 'lastActiveAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'memberUid', 'displayName', 'email', 'roleId', 'roleName', 'department', 'status', 'notes', 'lastActiveAt', 'createdAt', 'updatedAt'])
+        && isValidWorkspaceMember(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsRoleAfter(incoming().roleId);
+      allow update: if isVerifiedUser()
+        && isValidId(memberId)
+        && isValidWorkspaceMember(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && ownsRoleAfter(incoming().roleId)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['memberUid', 'displayName', 'email', 'roleId', 'roleName', 'department', 'status', 'notes', 'lastActiveAt', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(memberId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().keys().hasAll(['ownerId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action', 'module', 'entityType', 'entityId', 'summary', 'severity', 'date', 'time', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'actorUid', 'actorName', 'actorEmail', 'actorRole', 'action', 'module', 'entityType', 'entityId', 'summary', 'severity', 'date', 'time', 'createdAt', 'updatedAt'])
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
